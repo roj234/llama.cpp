@@ -1,5 +1,8 @@
 # Extensions
 
+# generated at build time by aimake
+src/llama-version.h
+
 *.a
 *.bat
 *.bin

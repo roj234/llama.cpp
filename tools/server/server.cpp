@@ -37,6 +37,7 @@ static server_fd_waiter * signal_waiter = nullptr;
 static std::atomic<int> signal_received{0};
 #endif
 
+#ifndef _CLI
 static void signal_handler(int signal) {
     if (is_terminating.test_and_set()) {
         // in case it hangs, we can force terminate the server by hitting Ctrl+C twice
@@ -50,6 +51,7 @@ static void signal_handler(int signal) {
     server_signal_notify(*signal_waiter, signal_received, signal);
 #endif
 }
+#endif
 
 // how the server is run; everything is on when it is the llama-server binary
 struct server_run_opts {

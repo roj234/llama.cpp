@@ -1,7 +1,7 @@
 #include "models.h"
 
 // question types of a decision model: choice, score, noul
-static const uint32_t N_DECISION_TYPES = 3;
+static const uint32_t BERT_N_DECISION_TYPES = 3;
 
 void llama_model_modern_bert::load_arch_hparams(llama_model_loader & ml) {
     const bool found_swa = ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false);
@@ -44,7 +44,7 @@ void llama_model_modern_bert::load_arch_hparams(llama_model_loader & ml) {
             hparams.is_swa_impl[il] = false;
         }
         // the output is one score per question type
-        hparams.n_embd_out_impl = N_DECISION_TYPES;
+        hparams.n_embd_out_impl = BERT_N_DECISION_TYPES;
     }
 
     switch (hparams.n_layer()) {
@@ -117,7 +117,7 @@ void llama_model_modern_bert::load_arch_tensors(llama_model_loader &) {
         layer.ffn_down_b = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "bias",   i), {n_embd}, 0);
     }
 
-    if (n_token_types != N_DECISION_TYPES) {
+    if (n_token_types != BERT_N_DECISION_TYPES) {
         throw std::runtime_error("decision model must have one token type per question type");
     }
     type_embd = create_tensor(tn(LLM_TENSOR_TOKEN_TYPES, "weight"), {n_embd, n_token_types}, 0);
@@ -244,7 +244,7 @@ ggml_tensor * llama_model_modern_bert::graph::build_decision_head(
     ggml_tensor * scores = nullptr;
 
     // the question type is not a graph input, so the head is evaluated for each of them
-    for (uint32_t it = 0; it < N_DECISION_TYPES; ++it) {
+    for (uint32_t it = 0; it < BERT_N_DECISION_TYPES; ++it) {
         ggml_tensor * type_row = ggml_view_1d(ctx0, model.type_embd, n_embd, it * model.type_embd->nb[1]);
         ggml_tensor * inpL = ggml_add(ctx0, inp, type_row);
 

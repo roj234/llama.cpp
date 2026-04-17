@@ -15,8 +15,8 @@
 #include <sstream>
 #include <stdexcept>
 
-static constexpr uint32_t DSV4_CSA_RATIO = 4;
-static constexpr uint32_t DSV4_HCA_RATIO = 128;
+static constexpr uint32_t KVC_DSV4_CSA_RATIO = 4;
+static constexpr uint32_t KVC_DSV4_HCA_RATIO = 128;
 
 static constexpr uint32_t DSV4_STATE_MAGIC         = 0x34565344; // DSV4
 static constexpr uint32_t DSV4_STATE_VERSION       = 1;
@@ -432,7 +432,7 @@ static void dsv4_state_read_k_cache(
     }
 }
 
-static std::string dsv4_plan_positions(const std::vector<int32_t> & values) {
+static std::string dsv4_kvc_plan_positions(const std::vector<int32_t> & values) {
     std::ostringstream ss;
     ss << "[";
     for (size_t i = 0; i < values.size(); ++i) {
@@ -745,8 +745,8 @@ static llama_kv_cache_dsv4_context::comp_plan dsv4_build_comp_plan(
     if (debug) {
         LLAMA_LOG_DEBUG("%s: ratio=%u, n_tokens=%u, n_seqs_unq=%u, state_persist_dst=%s, state_write_pos=%s\n",
                 __func__, ratio, ubatch.n_tokens, ubatch.n_seqs_unq,
-                dsv4_plan_positions(plan.state_persist_dst_idxs).c_str(),
-                dsv4_plan_positions(plan.state_write_pos).c_str());
+                dsv4_kvc_plan_positions(plan.state_persist_dst_idxs).c_str(),
+                dsv4_kvc_plan_positions(plan.state_write_pos).c_str());
         for (uint32_t s = 0; s < ubatch.n_seqs_unq; ++s) {
             const llama_seq_id seq_id = ubatch.seq_id_unq[s];
             const uint32_t rollback = seq_id >= 0 && (uint32_t) seq_id < rs_idx.size() ? rs_idx[seq_id] : 0;
@@ -1278,8 +1278,8 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
     // V4.1: CSA slot = ratio 2, HCA slot = ratio 1, no overlap and no indexer compressor; the index K is stored
     // next to the compressed KV ([kv | index K]) and only the KV source layers own rows
     const bool is_v41 = model.arch == LLM_ARCH_DEEPSEEK41;
-    const uint32_t ratio_csa = is_v41 ? 2u : DSV4_CSA_RATIO;
-    const uint32_t ratio_hca = is_v41 ? 1u : DSV4_HCA_RATIO;
+    const uint32_t ratio_csa = is_v41 ? 2u : KVC_DSV4_CSA_RATIO;
+    const uint32_t ratio_hca = is_v41 ? 1u : KVC_DSV4_HCA_RATIO;
 
     if (is_v41) {
         const uint32_t n_embd_comp = model.hparams.n_embd_head_k() + model.hparams.indexer_head_size;
@@ -1413,7 +1413,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
     LLAMA_LOG_INFO("%s: creating DSV4 lightning-indexer compressor state\n", __func__);
 
     lid_state = std::make_unique<llama_dsv4_comp_state>(
-            model, no_alloc, offload, unified_compressed, n_seq_max, DSV4_CSA_RATIO, 2*DSV4_CSA_RATIO,
+            model, no_alloc, offload, unified_compressed, n_seq_max, KVC_DSV4_CSA_RATIO, 2*KVC_DSV4_CSA_RATIO,
             2*model.hparams.indexer_head_size, n_rs_seq, "lid", filter_lid);
 
     // DSV4 attention reads compressed-K / compressor-state rows that the current
