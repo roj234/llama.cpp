@@ -197,6 +197,7 @@ enum llm_arch {
     LLM_ARCH_INKLING2_LOOP,
     LLM_ARCH_DOMYN_EDGE,
     LLM_ARCH_UNKNOWN,
+    LLM_ARCH_FOR_QUANTIZE,
 };
 
 enum llm_kv {
