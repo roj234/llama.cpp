@@ -275,6 +275,8 @@ static bool is_reserved_name(const std::string & name) {
     return RESERVED_NAMES.find(name) != RESERVED_NAMES.end();
 }
 
+thread_local bool _gemma4_toolcall_json = false;
+
 static std::regex GRAMMAR_LITERAL_ESCAPE_RE("[\r\n\"\\\\]");
 static std::regex GRAMMAR_RANGE_LITERAL_ESCAPE_RE("[\r\n\"\\]\\-\\\\]");
 static std::unordered_map<char, std::string> GRAMMAR_LITERAL_ESCAPES = {
@@ -381,17 +383,25 @@ private:
     }
 
     std::string _add_rule(const std::string & name, const std::string & rule) {
+        std::string new_rule = rule;
+        // Gemma 4 wraps strings in <|"|> instead of ". Every string rule (plain, with a
+        // pattern, with a length bound, with a format, and string constants) ends up
+        // wrapped in "\"" here, so swapping the delimiters once covers all of them.
+        if (_gemma4_toolcall_json && new_rule.size() >= 8 && new_rule.starts_with("\"\\\"\"") && new_rule.ends_with("\"\\\"\"")) {
+            new_rule = "\"<|\\\"|>\"" + new_rule.substr(4, new_rule.size() - 8) + "\"<|\\\"|>\"";
+        }
+
         std::string esc_name = gbnf_format_rule_name(name);
-        if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == rule) {
-            _rules[esc_name] = rule;
+        if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == new_rule) {
+            _rules[esc_name] = new_rule;
             return esc_name;
         }
         int i = 0;
-        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != rule) {
+        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != new_rule) {
             i++;
         }
         std::string key = esc_name + std::to_string(i);
-        _rules[key] = rule;
+        _rules[key] = new_rule;
         return key;
     }
 
@@ -743,7 +753,10 @@ private:
             std::string prop_rule_name = visit(*prop_schema, name + (name.empty() ? "" : "-") + prop_name);
             prop_kv_rule_names[prop_name] = _add_rule(
                 name + (name.empty() ? "" : "-") + prop_name + "-kv",
-                format_literal(json(prop_name).dump()) + " space \":\" space " + prop_rule_name
+                // Gemma 4 writes the keys bare, followed directly by the colon
+                _gemma4_toolcall_json
+                    ? format_literal(prop_name + ":") + " space " + prop_rule_name
+                    : format_literal(json(prop_name).dump()) + " space \":\" space " + prop_rule_name
             );
             if (required.find(prop_name) != required.end()) {
                 required_props.push_back(prop_name);
@@ -852,6 +865,12 @@ public:
     }
 
     static std::string _generate_constant_rule(const json & value) {
+        if (_gemma4_toolcall_json && value.is_string()) {
+            // Gemma 4 delimits strings with the <|"|> token instead of " - see _add_rule below.
+            // Constants are inlined into the parent rule (enum values are joined with "|"), so
+            // they never reach _add_rule and have to be converted here.
+            return format_literal("<|\"|>" + value.get<std::string>() + "<|\"|>");
+        }
         return format_literal(value.dump());
     }
 
@@ -1060,7 +1079,62 @@ public:
         }
         return ss.str();
     }
+
+    // A self-contained GBNF expression for an anchored regex, i.e. every auxiliary
+    // rule is inlined so that the result can be dropped into any rule body. Used by
+    // parsers whose string syntax is not JSON. Returns "" when the pattern has no
+    // grammar equivalent (the caller then accepts any string).
+    std::string pattern_expression(const std::string & pattern) {
+        const std::string name = _visit_pattern(pattern, "pattern");
+        if (name.empty()) {
+            return "";
+        }
+        std::string body = _rules.at(name);
+
+        // inlining is done in place, so iterate until no rule name is left; the names
+        // are unique identifiers produced by this converter ("pattern-N", "dot", ...)
+        std::vector<std::string> names;
+        for (const auto & kv : _rules) {
+            if (kv.first != name) {
+                names.push_back(kv.first);
+            }
+        }
+        std::sort(names.begin(), names.end(), [](const std::string & a, const std::string & b) {
+            return a.size() > b.size() || (a.size() == b.size() && a < b);
+        });
+
+        auto is_ident = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+        };
+
+        for (int pass = 0; pass < 32; pass++) {
+            bool changed = false;
+            for (const auto & rule_name : names) {
+                size_t pos = 0;
+                while ((pos = body.find(rule_name, pos)) != std::string::npos) {
+                    const bool left_ok  = pos == 0 || !is_ident(body[pos - 1]);
+                    const bool right_ok = pos + rule_name.size() >= body.size() || !is_ident(body[pos + rule_name.size()]);
+                    if (!left_ok || !right_ok) {
+                        pos += rule_name.size();
+                        continue;
+                    }
+                    body.replace(pos, rule_name.size(), "(" + _rules.at(rule_name) + ")");
+                    changed = true;
+                    pos += 1;
+                }
+            }
+            if (!changed) {
+                break;
+            }
+        }
+        return body;
+    }
 };
+
+std::string gbnf_pattern_expression(const std::string & pattern) {
+    common_chat_schema_converter converter(false);
+    return converter.pattern_expression(pattern);
+}
 
 std::string json_schema_to_grammar(const common_json & schema, bool force_gbnf) {
 #ifdef LLAMA_USE_LLGUIDANCE
@@ -1090,8 +1164,12 @@ std::string build_grammar(const std::function<void(const common_grammar_builder 
         /* .add_rule = */ [&](const std::string & name, const std::string & rule) {
             return converter._add_rule(name, rule);
         },
-        /* .add_schema = */ [&](const std::string & name, const common_chat_schema & schema) {
-            return converter.add_schema(name == "root" ? "" : name, schema);
+        /* .add_schema = */ [&](const std::string & name, const common_chat_schema & schema, bool gemma4) {
+            const bool previous = _gemma4_toolcall_json;
+            _gemma4_toolcall_json = gemma4;
+            std::string res = converter.add_schema(name == "root" ? "" : name, schema);
+            _gemma4_toolcall_json = previous;
+            return res;
         },
     };
     cb(builder);

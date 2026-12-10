@@ -1000,6 +1000,79 @@ static std::string gemma4_to_json(const common_peg_ast_arena & arena, common_peg
         return "";
     }
 
+    if (node.tag.empty()) {
+        // Tool arguments constrained by a JSON schema are generated in the Gemma 4
+        // dialect of json-schema-to-grammar (see _gemma4_toolcall_json), so the AST
+        // carries the generic json-* rules instead of the tagged gemma4-* ones.
+        if (node.rule == "json-string") {
+            if (!node.children.empty()) {
+                return gemma4_to_json(arena, node.children[0]);
+            }
+            return "\"";
+        }
+
+        if (node.rule == "gemma4-unescaped-key" || node.rule == "gemma4-unescaped-val") {
+            // the raw text is the JSON string content, dump() does the escaping
+            std::string dumped = common_json(node.sanitized_text()).dump();
+            return node.is_partial ? dumped.substr(0, dumped.size() - 1) : dumped;
+        }
+
+        if (node.rule == "json-array") {
+            std::string result = "[";
+            bool add_comma = false;
+            for (auto child_id : node.children) {
+                if (add_comma) {
+                    result += ',';
+                }
+                add_comma = true;
+                result += gemma4_to_json(arena, child_id);
+            }
+            if (!node.is_partial) {
+                result += ']';
+            }
+            return result;
+        }
+
+        if (node.rule == "json-object") {
+            // children alternate between keys and values
+            std::string result = "{";
+            bool add_comma = false;
+            size_t nth = 0;
+            for (auto child_id : node.children) {
+                const auto & child = arena.get(child_id);
+                if (nth % 2 == 1) {
+                    result += gemma4_to_json(arena, child_id);
+                    add_comma = true;
+                } else {
+                    if (add_comma) {
+                        result += ',';
+                    }
+                    result += gemma4_to_json(arena, child_id);
+                    if (!child.is_partial) {
+                        result += ':';
+                    }
+                }
+                nth++;
+            }
+            if (!node.is_partial) {
+                result += '}';
+            }
+            return result;
+        }
+
+        if (node.rule == "json-value") {
+            if (!node.children.empty()) {
+                return gemma4_to_json(arena, node.children[0]);
+            }
+            return "";
+        }
+
+        if (node.rule == "json-number" || node.rule == "json-bool" || node.rule == "json-null") {
+            // scalars carry the JSON representation as their raw text
+            return std::string(node.text);
+        }
+    }
+
     if (node.tag == gemma4::NUMBER || node.tag == gemma4::BOOL || node.tag == gemma4::NULL_) {
         return std::string(node.text);
     }

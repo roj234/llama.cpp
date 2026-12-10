@@ -1,25 +1,15 @@
 #include "parsers.h"
 
+#include "json-schema-to-grammar.h"
 #include "log.h"
 
 #include <algorithm>
 #include <cctype>
-#include <map>
 #include <optional>
 
 namespace {
 
 using gemma4 = common_chat_peg_gemma4_mapper;
-
-struct depth_guard {
-    int & depth;
-    depth_guard(int & depth) : depth(depth) {
-        if (++depth > COMMON_RECURSIVE_LIMIT) {
-            throw std::invalid_argument("JSON schema is nested more than " + std::to_string(COMMON_RECURSIVE_LIMIT) + " levels deep");
-        }
-    }
-    ~depth_guard() { depth--; }
-};
 
 // Gemma 4 value parsers
 void gemma4_value_rules(common_chat_peg_builder & p) {
@@ -71,214 +61,6 @@ void gemma4_value_rules(common_chat_peg_builder & p) {
         });
     });
 }
-
-// Gemma 4 uses different delimiters and cannot leverage the json-schema-to-grammar implementation.
-// This implements a subset to enforce properties.
-class gemma4_schema_parser {
-    common_chat_peg_builder & p_;
-    std::string               root_;
-    int                       depth_ = 0;
-
-    std::map<const common_chat_schema *, std::string> refs_;
-
-  public:
-    gemma4_schema_parser(common_chat_peg_builder & p, std::string root) : p_(p), root_(std::move(root)) {}
-
-    common_peg_parser visit(const common_chat_schema & node) { return visit(node, root_); }
-
-  private:
-    common_peg_parser visit(const common_chat_schema & node, const std::string & name) {
-        depth_guard guard(depth_);
-        switch (node.kind()) {
-            case common_chat_schema::KIND_REF:    return visit_ref(node.as<common_chat_schema_ref>());
-            case common_chat_schema::KIND_ANY_OF: return visit_any_of(node.as<common_chat_schema_any_of>(), name);
-            case common_chat_schema::KIND_ALL_OF: return visit_all_of(node.as<common_chat_schema_all_of>(), name);
-            case common_chat_schema::KIND_ARRAY:  return visit_array(node.as<common_chat_schema_array>(), name);
-            case common_chat_schema::KIND_TUPLE:  return visit_tuple(node.as<common_chat_schema_tuple>(), name);
-            case common_chat_schema::KIND_OBJECT: return visit_object(node.as<common_chat_schema_object>(), name);
-            default:                              return p_.ref("gemma4-value");
-        }
-    }
-
-    // Whether a schema contributes a shape of its own, as opposed to accepting any value.
-    static bool shaped(const common_chat_schema & node) {
-        switch (node.kind()) {
-            case common_chat_schema::KIND_REF:
-                return node.as<common_chat_schema_ref>().target != nullptr;
-            case common_chat_schema::KIND_ANY_OF:
-                for (const auto & child : node.as<common_chat_schema_any_of>().children) {
-                    if (shaped(*child)) {
-                        return true;
-                    }
-                }
-                return false;
-            case common_chat_schema::KIND_ALL_OF: {
-                const auto & children = node.as<common_chat_schema_all_of>().children;
-                return children.size() == 1 && shaped(*children[0]);
-            }
-            case common_chat_schema::KIND_ARRAY:
-            case common_chat_schema::KIND_TUPLE:
-            case common_chat_schema::KIND_OBJECT:
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    // The template writes keys bare. Models keep that for identifiers and quote anything else,
-    // with single or double quotes or the string delimiter, so those are accepted as well.
-    common_peg_parser key(const std::string & key) {
-        auto name = [&]() { return p_.tag(gemma4::DICT_KEY_NAME, p_.literal(key)); };
-
-        bool identifier = !key.empty() && !std::isdigit(static_cast<unsigned char>(key[0]));
-        for (char c : key) {
-            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
-                identifier = false;
-            }
-        }
-        if (identifier) {
-            return p_.tag(gemma4::DICT_KEY, name() + p_.literal(":"));
-        }
-
-        auto alts = p_.choice();
-        if (!key.empty() && key.find_first_of(":}") == std::string::npos && std::string("'\"<").find(key[0]) == std::string::npos) {
-            // Check if key is unambiguous
-            alts |= name();
-        }
-        // Gemma 4 may emit keys in its string delimiters or quotes
-        alts |= p_.token("<|\"|>") + name() + p_.token("<|\"|>");
-        if (key.find('\'') == std::string::npos) {
-            alts |= p_.literal("'") + name() + p_.literal("'");
-        }
-        if (key.find('"') == std::string::npos) {
-            alts |= p_.literal("\"") + name() + p_.literal("\"");
-        }
-        return p_.tag(gemma4::DICT_KEY, alts + p_.literal(":"));
-    }
-
-    common_peg_parser visit_ref(const common_chat_schema_ref & ref) {
-        if (!ref.target) {
-            return p_.ref("gemma4-value");
-        }
-        auto it = refs_.find(ref.target);
-        if (it != refs_.end()) {
-            return p_.ref(it->second);
-        }
-        // A target reached from several places gets one rule, named by the order it was first seen.
-        auto rule = root_ + "-ref-" + std::to_string(refs_.size());
-        refs_[ref.target] = rule;
-        return p_.rule(rule, [&]() { return visit(*ref.target, rule + "-value"); });
-    }
-
-    // Shaped alternatives are tried first, then anything else collapses into one generic value.
-    common_peg_parser visit_any_of(const common_chat_schema_any_of & node, const std::string & name) {
-        if (!shaped(node)) {
-            return p_.ref("gemma4-value");
-        }
-        if (node.children.size() == 1) {
-            return visit(*node.children[0], name);
-        }
-        auto alts  = p_.choice();
-        bool loose = false;
-        for (size_t i = 0; i < node.children.size(); i++) {
-            if (shaped(*node.children[i])) {
-                alts |= visit(*node.children[i], name + "-" + std::to_string(i));
-            } else {
-                loose = true;
-            }
-        }
-        if (loose) {
-            alts |= p_.ref("gemma4-value");
-        }
-        return p_.rule(name, alts);
-    }
-
-    common_peg_parser visit_all_of(const common_chat_schema_all_of & node, const std::string & name) {
-        if (node.children.size() == 1) {
-            return visit(*node.children[0], name);
-        }
-        return p_.ref("gemma4-value");
-    }
-
-    common_peg_parser visit_array(const common_chat_schema_array & node, const std::string & name) {
-        auto ws       = p_.space();
-        auto item     = node.items && shaped(*node.items) ? visit(*node.items, name + "-item") : p_.ref("gemma4-value");
-        auto elements = item + p_.zero_or_more(p_.literal(",") + ws + item);
-        return p_.rule(name, p_.tag(gemma4::ARRAY,
-            p_.literal("[") + ws + (p_.literal("]") | (elements + ws + p_.literal("]")))));
-    }
-
-    common_peg_parser visit_tuple(const common_chat_schema_tuple & node, const std::string & name) {
-        auto ws    = p_.space();
-        auto items = p_.sequence();
-        for (size_t i = 0; i < node.items.size(); i++) {
-            if (i > 0) {
-                items = items + p_.literal(",") + ws;
-            }
-            items = items + visit(*node.items[i], name + "-" + std::to_string(i));
-        }
-        return p_.rule(name, p_.tag(gemma4::ARRAY, p_.literal("[") + ws + items + ws + p_.literal("]")));
-    }
-
-    common_peg_parser visit_object(const common_chat_schema_object & node, const std::string & name) {
-        auto ws = p_.space();
-
-        std::vector<const common_chat_schema_property *> props;
-        for (const auto & prop : node.properties) {
-            props.push_back(&prop);
-        }
-
-        // The Gemma 4 jinja template sorts properties, so our rules need to match.
-        auto lower = [](const std::string & s) {
-            std::string out = s;
-            for (auto & c : out) {
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            }
-            return out;
-        };
-        std::stable_sort(props.begin(), props.end(), [&](const auto * a, const auto * b) {
-            return lower(a->name) < lower(b->name);
-        });
-
-        if (props.empty()) {
-            if (node.additional_properties) {
-                return p_.ref("gemma4-dict");
-            }
-            return p_.rule(name, p_.tag(gemma4::DICT, p_.literal("{") + ws + p_.literal("}")));
-        }
-
-        std::optional<common_peg_parser> rest;
-        std::optional<common_peg_parser> first;
-        if (node.additional_properties) {
-            auto kv = p_.ref("gemma4-dict-kv");
-            rest    = p_.zero_or_more(p_.literal(",") + ws + kv);
-            first   = p_.optional(kv + *rest);
-        }
-
-        auto then_rest = [&](const common_peg_parser & parser) {
-            return rest ? parser + *rest : parser;
-        };
-
-        for (size_t i = props.size(); i-- > 0;) {
-            const auto & prop = *props[i];
-            auto kv = p_.tag(gemma4::DICT_KV, key(prop.name) + ws + visit(*prop.schema, name + "-" + std::to_string(i)));
-
-            common_peg_parser rest_i  = then_rest(p_.literal(",") + ws + kv);
-            common_peg_parser first_i = then_rest(kv);
-            if (!prop.required) {
-                rest_i  = then_rest(p_.optional(p_.literal(",") + ws + kv));
-                first_i = first ? (first_i | *first) : p_.optional(first_i);
-            }
-
-            if (i > 0) {
-                rest = p_.rule(name + "-rest-" + std::to_string(i), rest_i);
-            }
-            first = first_i;
-        }
-
-        return p_.rule(name, p_.tag(gemma4::DICT, p_.literal("{") + ws + *first + ws + p_.literal("}")));
-    }
-};
 
 }  // namespace
 
@@ -376,15 +158,18 @@ common_chat_params common_chat_params_init_gemma4(const common_chat_template &  
                 const auto & function = tool.at("function");
                 std::string  name     = function.at("name");
 
-                // Arguments follow the shape of the parameter schema when it is an object,
-                // see gemma4_schema_parser, and are a generic dict otherwise.
+                // Arguments are generated by json-schema-to-grammar in the Gemma 4 dialect,
+                // so pattern, const, enum, numeric bounds, minItems, ... all apply. The generic
+                // dict is used when the parameter schema cannot be converted.
                 auto args = p.ref("gemma4-dict");
                 try {
-                    auto doc = common_chat_schema_from_json(common_chat_tool_parameters(function));
-                    if (doc.root->kind() == common_chat_schema::KIND_OBJECT) {
-                        args = gemma4_schema_parser(p, "tool-" + std::to_string(tool_index) + "-args").visit(*doc.root);
-                    }
+                    _gemma4_toolcall_json = true;
+                    auto json_peg = p.json();
+                    _gemma4_toolcall_json = false;
+                    args = p.schema(json_peg, "tool-" + std::to_string(tool_index) + "-args",
+                        common_chat_tool_parameters(function), false, true);
                 } catch (const std::exception & e) {
+                    _gemma4_toolcall_json = false;
                     LOG_WRN("%s: tool %s uses the generic argument parser: %s\n", __func__, name.c_str(), e.what());
                 }
 

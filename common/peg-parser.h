@@ -319,6 +319,9 @@ struct common_peg_schema_parser {
 
     // Indicates if the GBNF should accept a raw string that matches the schema.
     bool raw;
+
+    // Emit the GBNF in Gemma 4 argument syntax (<|"|> strings, bare keys).
+    bool gemma4 = false;
 };
 
 struct common_peg_rule_parser {
@@ -580,10 +583,10 @@ class common_peg_parser_builder {
     common_peg_parser marker();
 
     // Wraps a parser with the schema its GBNF is generated from, a node of the document that owns it
-    common_peg_parser schema(const common_peg_parser & p, const std::string & name, common_chat_schema_document_ptr doc, const common_chat_schema & node, bool raw = false);
+    common_peg_parser schema(const common_peg_parser & p, const std::string & name, common_chat_schema_document_ptr doc, const common_chat_schema & node, bool raw = false, bool gemma4 = false);
 
     // Parses the JSON schema into a document of its own
-    common_peg_parser schema(const common_peg_parser & p, const std::string & name, const common_json & schema, bool raw = false);
+    common_peg_parser schema(const common_peg_parser & p, const std::string & name, const common_json & schema, bool raw = false, bool gemma4 = false);
 
     // Creates a named rule, stores it in the grammar, and returns a ref.
     // If trigger=true, marks this rule as an entry point for lazy grammar generation.
