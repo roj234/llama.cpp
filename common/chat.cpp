@@ -480,7 +480,7 @@ std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const json & messa
                     msg.tool_calls.push_back(tc);
                 }
             }
-            if (!has_content && !has_tool_calls) {
+            if (!has_content && !has_tool_calls && !message.contains("reasoning_content")) {
                 throw std::invalid_argument(
                     "Expected 'content' or 'tool_calls' (ref: https://github.com/ggml-org/llama.cpp/issues/8367 & "
                     "https://github.com/ggml-org/llama.cpp/issues/12279)");
@@ -1707,6 +1707,15 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
             // Render messages[:-1] and store continuation message separately
             params.continue_msg = inputs.messages.back();
             params.messages.erase(params.messages.size() - 1);
+
+            if (params.continue_msg.empty()) {
+                // There is nothing to continue (e.g. an empty trailing assistant message used to
+                // start a turn). Treat it as a regular request so that the rendered prompt, and
+                // therefore the KV cache, is identical to a non-continuation request.
+                LOG_DBG("%s: trailing assistant message is empty, falling back to a generation prompt\n", __func__);
+                params.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
+                params.add_generation_prompt  = true;
+            }
         }
 
         if (params.continue_final_message == COMMON_CHAT_CONTINUATION_AUTO && !inputs.messages.empty()) {

@@ -1652,7 +1652,8 @@ json oaicompat_chat_params_parse(
             throw std::invalid_argument("All non-assistant messages must contain 'content'");
         }
         if (role == "assistant") {
-            if (!msg.contains("content") && !msg.contains("tool_calls")) {
+            // a trailing assistant message carrying only reasoning_content is a valid reasoning prefill
+            if (!msg.contains("content") && !msg.contains("tool_calls") && !msg.contains("reasoning_content")) {
                 throw std::invalid_argument("Assistant message must contain either 'content' or 'tool_calls'!");
             }
             if (!msg.contains("content")) {
@@ -1682,6 +1683,7 @@ json oaicompat_chat_params_parse(
     inputs.use_jinja              = opt.use_jinja;
     inputs.parallel_tool_calls    = json_value(body, "parallel_tool_calls", caps.at("supports_parallel_tool_calls").get<bool>());
     inputs.add_generation_prompt  = json_value(body, "add_generation_prompt", true);
+    const bool add_generation_prompt_set = body.contains("add_generation_prompt");
     inputs.continue_final_message = body.contains("continue_final_message") ?
         common_chat_continuation_parse(body.at("continue_final_message")) :
         COMMON_CHAT_CONTINUATION_NONE;
@@ -1693,8 +1695,14 @@ json oaicompat_chat_params_parse(
         inputs.continue_final_message = COMMON_CHAT_CONTINUATION_AUTO;
         inputs.add_generation_prompt  = false;
     }
-    if (inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE && inputs.add_generation_prompt) {
-        throw std::invalid_argument("Cannot set both add_generation_prompt and continue_final_message to true.");
+    if (inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE) {
+        // A continuation continues the trailing assistant message, so no generation prompt may be
+        // appended. Only reject the request when the caller explicitly asked for both, otherwise
+        // silently downgrade so that clients do not have to pass add_generation_prompt: false.
+        if (add_generation_prompt_set && inputs.add_generation_prompt) {
+            throw std::invalid_argument("Cannot set both add_generation_prompt and continue_final_message to true.");
+        }
+        inputs.add_generation_prompt = false;
     }
     if (inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE
         && !inputs.messages.empty()

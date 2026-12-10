@@ -316,21 +316,30 @@ common_chat_params common_chat_params_init_gemma4(const common_chat_template &  
         "<|turn>",
     };
 
+    auto has_tools           = inputs.tools.is_array() && !inputs.tools.empty();
+    auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
+    auto include_grammar     = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
+
     if (inputs.has_continuation()) {
         const auto & msg = inputs.continue_msg;
 
         data.generation_prompt = string_ends_with(data.prompt.str(), "<turn|>\n") ? "<|turn>model\n" : "";
         data.generation_prompt += "<|channel>thought\n" + msg.reasoning_content;
         if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += "<channel|>" + msg.render_content();
+            data.generation_prompt += "<channel|>";
+            // The grammar expects the JSON code fence in front of the response body, but clients
+            // prefill only the JSON they already know. Add the missing fence so that the prompt
+            // and the grammar stay in sync - otherwise the grammar sampler rejects the prefill.
+            auto content = msg.render_content();
+            size_t first = content.find_first_not_of(" \t\r\n");
+            if (has_response_format && (first == std::string::npos || content.compare(first, 3, "```") != 0)) {
+                data.generation_prompt += "```json";
+            }
+            data.generation_prompt += content;
         }
 
         data.prompt.append(data.generation_prompt);
     }
-
-    auto has_tools           = inputs.tools.is_array() && !inputs.tools.empty();
-    auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
-    auto include_grammar     = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
     auto extract_reasoning   = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
 
     data.parser = build_chat_peg_parser(inputs.specials, [&](common_chat_peg_builder & p) {
