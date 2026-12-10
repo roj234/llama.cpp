@@ -2,6 +2,7 @@
 
 #include "ggml.h" // for ggml_log_level
 
+#include <cstdio>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -107,3 +108,10 @@ std::string llama_format_tensor_shape(const struct ggml_tensor * t);
 
 // arrays are rendered only until the result is longer than max_len
 std::string gguf_kv_to_str(const struct gguf_context * ctx_gguf, int i, size_t max_len = SIZE_MAX);
+
+// Do NOT use ggml_fopen() from this module: ggml is a prebuilt library built with another
+// CRT, so the FILE* it returns cannot be used with our _fileno()/_ftelli64()/_fseeki64()
+// (the resulting handle is invalid -> "seek error: invalid handle", bogus file sizes).
+// Open with the CRT we are linked against and keep UTF-8 path support (converted to UTF-16).
+// implemented in llama-mmap.cpp
+FILE * llama_fopen(const char * fname, const char * mode);

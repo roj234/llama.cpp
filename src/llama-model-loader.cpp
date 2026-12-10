@@ -663,7 +663,7 @@ llama_model_loader::llama_model_loader(
         for (size_t idx = 1; idx < paths.size(); idx++) {
             const char * fname_split = paths[idx].c_str();
             if (skip_shard_order_validation && idx < n_backbone) {
-                FILE * f = ggml_fopen(fname_split, "rb");
+                FILE * f = llama_fopen(fname_split, "rb");
                 if (f == nullptr) {
                     LLAMA_LOG_INFO("%s: GGUF split %s not found, assuming it only holds the per-layer embedding table\n", __func__, fname_split);
                     n_skipped++;

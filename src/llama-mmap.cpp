@@ -63,6 +63,29 @@ static std::string llama_format_win_err(DWORD err) {
 
 // llama_file
 
+// see the comment in llama-impl.h - ggml_fopen() hands us a FILE* from the ggml CRT
+FILE * llama_fopen(const char * fname, const char * mode) {
+#if defined(_WIN32)
+    const int n_name = MultiByteToWideChar(CP_UTF8, 0, fname, -1, nullptr, 0);
+    if (n_name <= 0) {
+        return nullptr;
+    }
+    std::vector<wchar_t> wname(n_name);
+    MultiByteToWideChar(CP_UTF8, 0, fname, -1, wname.data(), n_name);
+
+    const int n_mode = MultiByteToWideChar(CP_UTF8, 0, mode, -1, nullptr, 0);
+    if (n_mode <= 0) {
+        return nullptr;
+    }
+    std::vector<wchar_t> wmode(n_mode);
+    MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode.data(), n_mode);
+
+    return _wfopen(wname.data(), wmode.data());
+#else
+    return fopen(fname, mode);
+#endif
+}
+
 struct llama_file::impl {
 #if defined(_WIN32)
     // Keep the buffered handle as the logical cursor; the direct handle only issues aligned I/O.
@@ -165,7 +188,7 @@ struct llama_file::impl {
     }
 
     void init_buffered_io(const char * mode) {
-        fp = ggml_fopen(fname.c_str(), mode);
+        fp = llama_fopen(fname.c_str(), mode);
         if (fp == NULL) {
             throw std::runtime_error(format("failed to open %s: %s", fname.c_str(), strerror(errno)));
         }
@@ -438,7 +461,7 @@ struct llama_file::impl {
 #endif
 
     void init_fp(const char * mode) {
-        fp = ggml_fopen(fname.c_str(), mode);
+        fp = llama_fopen(fname.c_str(), mode);
         if (fp == NULL) {
             throw std::runtime_error(format("failed to open %s: %s", fname.c_str(), strerror(errno)));
         }

@@ -430,7 +430,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
 llama_adapter_lora * llama_adapter_lora_init(llama_model * model, const char * path_lora) {
     LLAMA_LOG_INFO("%s: loading lora adapter from '%s' ...\n", __func__, path_lora);
 
-    FILE * file = ggml_fopen(path_lora, "rb");
+    FILE * file = llama_fopen(path_lora, "rb");
     if (!file) {
         LLAMA_LOG_ERROR("%s: failed to open '%s': %s\n", __func__, path_lora, strerror(errno));
         return nullptr;
