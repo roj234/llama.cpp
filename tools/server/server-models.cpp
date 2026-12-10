@@ -428,7 +428,12 @@ server_models::server_models(
 
     // set binary path
     try {
-        bin_path = get_server_exec_path().string();
+        const auto u8 = get_server_exec_path().u8string();
+#if defined(__cpp_char8_t)
+        bin_path.assign(u8.begin(), u8.end());   // char8_t -> char，UTF-8 字节原样保存
+#else
+        bin_path = u8;                            // C++17: u8string() 就是 std::string
+#endif
     } catch (const std::exception & e) {
         bin_path = argv[0];
         SRV_WRN("failed to get server executable path: %s\n", e.what());
